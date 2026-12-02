@@ -64,8 +64,30 @@ class OdooConfig:
     session_api_key_header: str = "X-Odoo-Api-Key"
     session_connection_idle_timeout: float = 1800.0
 
+    # Per-user OAuth sign-in (streamable-http only). Each person signs in
+    # once with their Odoo login + API key and the client keeps a personal
+    # token. Needed for shared clients (e.g. Claude Team custom connectors)
+    # that can't keep per-person headers. Implies per_session_auth.
+    oauth_enabled: bool = False
+    public_url: Optional[str] = None
+    oauth_secret: Optional[str] = None
+    oauth_db_path: str = "~/.mcp-server-odoo/oauth.sqlite"
+
     def __post_init__(self):
         """Validate configuration after initialization."""
+        if self.oauth_enabled:
+            # OAuth callers always bring their own identity.
+            self.per_session_auth = True
+            if not self.public_url or not self.public_url.startswith(("https://", "http://")):
+                raise ValueError(
+                    "ODOO_MCP_OAUTH requires ODOO_MCP_PUBLIC_URL "
+                    "(the public base URL of this server, e.g. https://mcp.example.com)"
+                )
+            self.public_url = self.public_url.rstrip("/")
+            if not self.oauth_secret or len(self.oauth_secret) < 32:
+                raise ValueError(
+                    "ODOO_MCP_OAUTH requires ODOO_MCP_OAUTH_SECRET with at least 32 characters"
+                )
         # Validate URL
         if not self.url:
             raise ValueError("ODOO_URL is required")
@@ -320,6 +342,11 @@ def load_config(env_file: Optional[Path] = None) -> OdooConfig:
             "ODOO_MCP_SESSION_CONNECTION_IDLE_TIMEOUT"
         )
         or 1800.0,
+        oauth_enabled=get_bool_env("ODOO_MCP_OAUTH", False),
+        public_url=os.getenv("ODOO_MCP_PUBLIC_URL", "").strip() or None,
+        oauth_secret=os.getenv("ODOO_MCP_OAUTH_SECRET", "").strip() or None,
+        oauth_db_path=os.getenv("ODOO_MCP_OAUTH_DB", "").strip()
+        or "~/.mcp-server-odoo/oauth.sqlite",
     )
 
     return config

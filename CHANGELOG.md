@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+
+## [Unreleased]
+
+### Added
+- **Per-user OAuth sign-in** (`ODOO_MCP_OAUTH`): the server acts as its own OAuth 2.1 authorization server. Each person signs in once with their Odoo login + API key, so shared clients (e.g. Claude Team custom connectors) run every call as the right Odoo user. Tokens hashed, API keys encrypted at rest, SQLite persistence (`ODOO_MCP_OAUTH_DB`).
+
 ## [0.7.1] - 2026-06-12
 
 ### Added

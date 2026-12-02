@@ -28,6 +28,13 @@ from .multiuser import (
     SessionConnectionPool,
     extract_session_credentials,
 )
+from .oauth import (
+    LOGIN_PATH,
+    OAuthStore,
+    OdooOAuthProvider,
+    bearer_token_from_ctx,
+    render_login_page,
+)
 from .odoo_connection import OdooConnection, OdooConnectionError
 from .performance import PerformanceManager
 from .resources import register_resources
@@ -90,6 +97,12 @@ class OdooMCPServer:
         # HTTP deployments that don't set ODOO_MCP_ALLOWED_HOSTS.
         transport_security = self._build_transport_security()
 
+        # Per-user OAuth sign-in (see oauth.py). None when disabled.
+        self.oauth_provider: Optional[OdooOAuthProvider] = None
+        auth_kwargs: Dict[str, Any] = {}
+        if self.config.oauth_enabled:
+            auth_kwargs = self._build_oauth()
+
         # Create FastMCP instance with server metadata
         self.app = FastMCP(
             name="odoo-mcp-server",
@@ -97,7 +110,11 @@ class OdooMCPServer:
             lifespan=self._odoo_lifespan,
             host=self.config.host,
             transport_security=transport_security,
+            **auth_kwargs,
         )
+
+        if self.oauth_provider is not None:
+            self._register_oauth_login_routes()
 
         @self.app.custom_route("/health", methods=["GET"])
         async def health_check(request):
@@ -254,6 +271,86 @@ class OdooMCPServer:
                 self.resource_handler = None
                 self.tool_handler = None
 
+    def _build_oauth(self) -> Dict[str, Any]:
+        """Create the OAuth provider and the FastMCP auth arguments."""
+        import os
+
+        from mcp.server.auth.settings import (
+            AuthSettings,
+            ClientRegistrationOptions,
+            RevocationOptions,
+        )
+
+        assert self._session_pool is not None  # oauth implies per_session_auth
+
+        async def verify(creds):
+            # Authenticates against Odoo (raises on bad credentials) and
+            # warms the pooled connection for this user.
+            await self._session_pool.get(creds)
+
+        public_url = self.config.public_url or ""
+        store = OAuthStore(
+            os.path.expanduser(self.config.oauth_db_path), self.config.oauth_secret or ""
+        )
+        self.oauth_provider = OdooOAuthProvider(store, public_url, verify)
+
+        settings_kwargs: Dict[str, Any] = dict(
+            issuer_url=public_url,
+            resource_server_url=f"{public_url}/mcp",
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True, valid_scopes=["odoo"], default_scopes=["odoo"]
+            ),
+            revocation_options=RevocationOptions(enabled=True),
+        )
+        if "validate_token_resource" in AuthSettings.model_fields:
+            settings_kwargs["validate_token_resource"] = False
+        logger.info("OAuth sign-in enabled (issuer %s)", public_url)
+        return {
+            "auth": AuthSettings(**settings_kwargs),
+            "auth_server_provider": self.oauth_provider,
+        }
+
+    def _register_oauth_login_routes(self) -> None:
+        """The page where each person enters their Odoo login + API key."""
+        provider = self.oauth_provider
+        assert provider is not None
+
+        @self.app.custom_route(LOGIN_PATH, methods=["GET", "POST"])
+        async def oauth_login(request):
+            from starlette.responses import HTMLResponse, RedirectResponse
+
+            headers = {
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "no-referrer",
+            }
+            if request.method == "GET":
+                request_id = request.query_params.get("req", "")
+                if provider.get_pending(request_id) is None:
+                    return HTMLResponse(
+                        "<p>La solicitud de inicio de sesión no es válida o expiró. "
+                        "Vuelve a conectar desde Claude.</p>",
+                        status_code=400,
+                        headers=headers,
+                    )
+                return HTMLResponse(render_login_page(request_id), headers=headers)
+
+            form = await request.form()
+            request_id = str(form.get("req", ""))
+            username = str(form.get("username", ""))
+            redirect, error = await provider.complete_login(
+                request_id, username, str(form.get("api_key", ""))
+            )
+            if redirect is not None:
+                return RedirectResponse(redirect, status_code=302, headers=headers)
+            if provider.get_pending(request_id) is None:
+                return HTMLResponse(f"<p>{error}</p>", status_code=400, headers=headers)
+            return HTMLResponse(
+                render_login_page(request_id, error=error, username=username),
+                status_code=401,
+                headers=headers,
+            )
+
     async def _resolve_connection(self, ctx: Any) -> Tuple[OdooConnection, AccessController]:
         """Resolve which Odoo identity a single tool/resource call should use.
 
@@ -263,6 +360,17 @@ class OdooMCPServer:
         back to the shared connection when one is configured, or gets a
         clear error when it isn't.
         """
+        if self.oauth_provider is not None:
+            # OAuth mode: the bearer token decides who you are — never the
+            # shared fallback credentials or self-declared headers.
+            token = bearer_token_from_ctx(ctx)
+            oauth_creds = await self.oauth_provider.credentials_for_token(token) if token else None
+            if oauth_creds is None:
+                raise MissingSessionCredentialsError(
+                    "Sign in required: reconnect this server in your MCP client."
+                )
+            return await self._session_pool.get(oauth_creds)
+
         creds = extract_session_credentials(
             ctx, self.config.session_user_header, self.config.session_api_key_header
         )
