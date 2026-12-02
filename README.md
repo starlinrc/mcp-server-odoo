@@ -332,7 +332,31 @@ The server requires the following environment variables:
 | `ODOO_MCP_PER_SESSION_AUTH` | `false` | Enable multi-user mode — each caller authenticates as their own Odoo user via HTTP headers instead of everyone sharing `ODOO_API_KEY`/`ODOO_USER`. Requires `ODOO_MCP_TRANSPORT=streamable-http`. See [Multi-User Mode](#multi-user-mode) below. |
 | `ODOO_MCP_SESSION_USER_HEADER` | `X-Odoo-User` | HTTP header carrying the caller's Odoo username, used when `ODOO_MCP_PER_SESSION_AUTH=true` |
 | `ODOO_MCP_SESSION_API_KEY_HEADER` | `X-Odoo-Api-Key` | HTTP header carrying the caller's Odoo API key, used when `ODOO_MCP_PER_SESSION_AUTH=true` |
+| `ODOO_MCP_OAUTH` | `false` | Per-user OAuth sign-in: each person signs in once with their Odoo login + API key and the MCP client keeps a personal token. Use this for shared clients such as Claude Team/Enterprise custom connectors. Implies `ODOO_MCP_PER_SESSION_AUTH`. See [Per-User OAuth Sign-In](#per-user-oauth-sign-in). |
+| `ODOO_MCP_PUBLIC_URL` | — | Public base URL of this server (e.g. `https://mcp.example.com`). Required with `ODOO_MCP_OAUTH`. |
+| `ODOO_MCP_OAUTH_SECRET` | — | Random secret (32+ chars) used to encrypt stored Odoo API keys. Required with `ODOO_MCP_OAUTH`. Changing it signs everyone out. |
+| `ODOO_MCP_OAUTH_DB` | `~/.mcp-server-odoo/oauth.sqlite` | SQLite file for OAuth clients and tokens. Put it on a persistent volume so users stay signed in across redeploys. |
 | `ODOO_MCP_SESSION_CONNECTION_IDLE_TIMEOUT` | `1800` | Seconds a per-user connection may sit idle before it's disconnected and evicted from the pool |
+
+### Per-User OAuth Sign-In
+
+Header-based multi-user mode needs every person to configure their own headers. Shared MCP clients — for example a custom connector added once by a Claude Team/Enterprise Owner — store headers once for the whole organization, so everyone ends up as whoever was configured last. What those clients do keep per person is an OAuth token.
+
+With `ODOO_MCP_OAUTH=true` the server becomes its own OAuth 2.1 authorization server (dynamic client registration, PKCE, refresh-token rotation):
+
+1. The client is added with the URL `https://<your-host>/mcp` and OAuth sign-in (automatic client registration).
+2. When a person connects, they are sent to `/oauth/login` and enter their Odoo login and an Odoo API key. The server checks them against Odoo.
+3. Every MCP call made with the resulting token runs as that Odoo user. Calls without a valid token get `401`; the shared `ODOO_API_KEY`/`ODOO_USER` and the `X-Odoo-*` headers are never used in this mode.
+
+```bash
+export ODOO_MCP_TRANSPORT=streamable-http
+export ODOO_MCP_OAUTH=true
+export ODOO_MCP_PUBLIC_URL=https://mcp.example.com
+export ODOO_MCP_OAUTH_SECRET=$(python -c "import secrets; print(secrets.token_urlsafe(48))")
+export ODOO_MCP_OAUTH_DB=/data/oauth.sqlite   # persistent volume
+```
+
+Tokens are stored as SHA-256 hashes and API keys are encrypted at rest. Access tokens last one hour and are refreshed automatically; refresh tokens last 30 days. Revoking the API key in Odoo cuts that user off on their next call.
 
 ### Multi-User Mode
 

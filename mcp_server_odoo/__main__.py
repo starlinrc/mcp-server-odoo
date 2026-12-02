@@ -63,6 +63,12 @@ Optional environment variables:
                            their own Odoo user via HTTP headers instead of
                            sharing ODOO_API_KEY/ODOO_USER (default: false;
                            requires ODOO_MCP_TRANSPORT=streamable-http)
+  ODOO_MCP_OAUTH           Per-user OAuth sign-in with Odoo login + API key
+                           (requires ODOO_MCP_PUBLIC_URL, ODOO_MCP_OAUTH_SECRET)
+  ODOO_MCP_PUBLIC_URL      Public base URL of the server (OAuth issuer)
+  ODOO_MCP_OAUTH_SECRET    Secret used to encrypt stored API keys (32+ chars)
+  ODOO_MCP_OAUTH_DB        SQLite file for OAuth tokens
+                           (default: ~/.mcp-server-odoo/oauth.sqlite)
   ODOO_MCP_SESSION_USER_HEADER  HTTP header carrying the caller's Odoo
                            username (default: X-Odoo-User)
   ODOO_MCP_SESSION_API_KEY_HEADER  HTTP header carrying the caller's Odoo
